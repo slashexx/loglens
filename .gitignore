@@ -34,3 +34,7 @@ logs/
 
 # Docker build leftovers
 *.tar
+
+# Claude Code internal (worktrees, hooks workspace)
+.claude/worktrees/
+
