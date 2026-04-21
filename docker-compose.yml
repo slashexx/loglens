@@ -111,7 +111,7 @@ services:
     restart: unless-stopped
 
   spark-master:
-    image: bitnami/spark:3.5.1
+    image: bitnamilegacy/spark:3.5.1  # Broadcom moved bitnami/spark to bitnamilegacy on Docker Hub (2025). Same image.
     container_name: spark-master
     hostname: spark-master
     environment:
@@ -131,7 +131,7 @@ services:
     restart: unless-stopped
 
   spark-worker:
-    image: bitnami/spark:3.5.1
+    image: bitnamilegacy/spark:3.5.1  # Broadcom moved bitnami/spark to bitnamilegacy on Docker Hub (2025). Same image.
     container_name: spark-worker
     hostname: spark-worker
     depends_on:
