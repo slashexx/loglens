@@ -57,15 +57,15 @@ kafka-topic: ## Ensure Kafka topic `raw-logs` exists (3 partitions)
 
 .PHONY: train
 train: ## Train K-Means + Isolation Forest; write to ./models/
-	$(SPARK_EXEC) bash /opt/spark/ml/submit_training.sh
+	$(SPARK_EXEC) bash /opt/loglens/ml/submit_training.sh
 
 .PHONY: stream
 stream: kafka-topic ## Start Spark Structured Streaming job (foreground)
-	$(SPARK_EXEC) bash /opt/spark/app/submit_streaming.sh
+	$(SPARK_EXEC) bash /opt/loglens/spark/submit_streaming.sh
 
 .PHONY: stream-bg
 stream-bg: kafka-topic ## Start the streaming job in the background
-	$(COMPOSE) exec -d spark-master bash /opt/spark/app/submit_streaming.sh
+	$(COMPOSE) exec -d spark-master bash /opt/loglens/spark/submit_streaming.sh
 	@echo "streaming job launched in background; check http://localhost:8080"
 
 .PHONY: produce
