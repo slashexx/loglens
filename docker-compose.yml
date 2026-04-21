@@ -1,0 +1,229 @@
+# loglens — full stack (dataeng-owned)
+# All services attach to the single user-defined bridge `logs-net`.
+# Host-port map matches docs/CONTRACTS.md §8.
+# Pinned image tags per mission brief — never `latest`.
+
+networks:
+  logs-net:
+    driver: bridge
+    name: logs-net
+
+volumes:
+  hdfs-namenode: {}
+  hdfs-datanode: {}
+  mongo-data: {}
+  es-data: {}
+  kafka-data: {}
+  zookeeper-data: {}
+  zookeeper-log: {}
+
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.0
+    container_name: zookeeper
+    hostname: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+      ZOOKEEPER_LOG4J_ROOT_LOGLEVEL: WARN
+    volumes:
+      - zookeeper-data:/var/lib/zookeeper/data
+      - zookeeper-log:/var/lib/zookeeper/log
+    networks: [logs-net]
+    restart: unless-stopped
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    container_name: kafka
+    hostname: kafka
+    depends_on:
+      - zookeeper
+    ports:
+      # Host listener — host clients (tests, local dev) connect to localhost:9092,
+      # which is forwarded to the broker's PLAINTEXT_HOST listener on 29092.
+      - "9092:29092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      # Dual-listener pattern (per brief):
+      #   in-network containers use PLAINTEXT://kafka:9092
+      #   host clients use PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,PLAINTEXT_HOST://0.0.0.0:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_LOG_RETENTION_HOURS: 24
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    networks: [logs-net]
+    healthcheck:
+      # Contract §8: host listener is 9092 — in-container self-check uses the same port.
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  # In-network clients (producer, spark, ml) use KAFKA_BOOTSTRAP=kafka:9092.
+  # Host clients (pytest, kafka-console-*) use localhost:9092 which maps to 29092
+  # inside the broker container.
+
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: namenode
+    hostname: namenode
+    env_file:
+      - ./infra/hadoop/hadoop.env
+    ports:
+      - "9870:9870"  # HDFS UI
+      - "9000:9000"  # HDFS RPC
+    volumes:
+      - hdfs-namenode:/hadoop/dfs/name
+      - ./data/raw:/data-in:ro
+    networks: [logs-net]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9870/ >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 45s
+    restart: unless-stopped
+
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode
+    hostname: datanode
+    depends_on:
+      - namenode
+    env_file:
+      - ./infra/hadoop/hadoop.env
+    environment:
+      SERVICE_PRECONDITION: "namenode:9870"
+    volumes:
+      - hdfs-datanode:/hadoop/dfs/data
+    networks: [logs-net]
+    restart: unless-stopped
+
+  spark-master:
+    image: bitnami/spark:3.5.1
+    container_name: spark-master
+    hostname: spark-master
+    environment:
+      SPARK_MODE: master
+      SPARK_RPC_AUTHENTICATION_ENABLED: "no"
+      SPARK_RPC_ENCRYPTION_ENABLED: "no"
+      SPARK_LOCAL_STORAGE_ENCRYPTION_ENABLED: "no"
+      SPARK_SSL_ENABLED: "no"
+    ports:
+      - "8080:8080"  # Master UI
+    volumes:
+      - ./spark:/opt/spark/app:ro
+      - ./ml:/opt/spark/ml:ro
+      - ./models:/models
+    networks: [logs-net]
+    restart: unless-stopped
+
+  spark-worker:
+    image: bitnami/spark:3.5.1
+    container_name: spark-worker
+    hostname: spark-worker
+    depends_on:
+      - spark-master
+    environment:
+      SPARK_MODE: worker
+      SPARK_MASTER_URL: spark://spark-master:7077
+      SPARK_WORKER_MEMORY: 2G
+      SPARK_WORKER_CORES: 2
+      SPARK_RPC_AUTHENTICATION_ENABLED: "no"
+      SPARK_RPC_ENCRYPTION_ENABLED: "no"
+      SPARK_LOCAL_STORAGE_ENCRYPTION_ENABLED: "no"
+      SPARK_SSL_ENABLED: "no"
+    volumes:
+      - ./spark:/opt/spark/app:ro
+      - ./ml:/opt/spark/ml:ro
+      - ./models:/models
+    networks: [logs-net]
+    restart: unless-stopped
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.4
+    container_name: elasticsearch
+    hostname: elasticsearch
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      bootstrap.memory_lock: "false"
+      ES_JAVA_OPTS: "-Xms1g -Xmx1g"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    ports:
+      - "9200:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    networks: [logs-net]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.13.4
+    container_name: kibana
+    hostname: kibana
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+      SERVER_PUBLICBASEURL: http://localhost:5601
+    ports:
+      - "5601:5601"
+    networks: [logs-net]
+    restart: unless-stopped
+
+  mongodb:
+    image: mongo:7.0
+    container_name: mongodb
+    hostname: mongodb
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    networks: [logs-net]
+    restart: unless-stopped
+
+  producer:
+    # Excluded from default `up` — start with `docker compose --profile producer up producer`.
+    profiles: ["producer"]
+    build:
+      context: ./producer
+    container_name: producer
+    hostname: producer
+    depends_on:
+      kafka:
+        condition: service_healthy
+      namenode:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP: ${KAFKA_BOOTSTRAP:-kafka:9092}
+      KAFKA_TOPIC: ${KAFKA_TOPIC:-raw-logs}
+      RATE_EVENTS_PER_SEC: ${RATE_EVENTS_PER_SEC:-200}
+      HDFS_NAMENODE: ${HDFS_NAMENODE:-hdfs://namenode:9000}
+      HDFS_WEBHDFS: ${HDFS_WEBHDFS:-http://namenode:9870}
+      HDFS_RAW_PATH: ${HDFS_RAW_PATH:-/logs/raw}
+    networks: [logs-net]
+    restart: "no"
