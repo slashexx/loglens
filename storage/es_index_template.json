@@ -1,0 +1,30 @@
+{
+  "index_patterns": ["web-logs-*"],
+  "priority": 500,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0,
+      "refresh_interval": "1s"
+    },
+    "mappings": {
+      "_source": { "enabled": true },
+      "properties": {
+        "ip": { "type": "ip" },
+        "timestamp": { "type": "date" },
+        "method": { "type": "keyword" },
+        "endpoint": { "type": "text", "fields": { "keyword": { "type": "keyword", "ignore_above": 512 } } },
+        "protocol": { "type": "keyword" },
+        "status": { "type": "integer" },
+        "bytes": { "type": "long" },
+        "user_agent": { "type": "keyword" },
+        "referer": { "type": "keyword" },
+        "raw": { "type": "text", "norms": false },
+        "kmeans_distance": { "type": "float" },
+        "iforest_score": { "type": "float" },
+        "is_anomaly": { "type": "boolean" },
+        "window_start": { "type": "date" }
+      }
+    }
+  }
+}
